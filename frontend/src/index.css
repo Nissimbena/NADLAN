@@ -153,6 +153,50 @@ select {
   gap: 12px;
 }
 
+.bank-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.compact-bank-grid {
+  margin-top: 12px;
+}
+
+.bank-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: right;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  border-radius: 14px;
+  padding: 14px;
+  cursor: pointer;
+}
+
+.bank-card-active {
+  background: linear-gradient(135deg, #eef2ff, #dbeafe);
+  border-color: #6366f1;
+}
+
+.bank-name {
+  font-weight: 700;
+}
+
+.bank-rate {
+  font-size: 22px;
+  font-weight: 800;
+  color: #1d4ed8;
+}
+
+.bank-note {
+  color: #475569;
+  font-size: 14px;
+}
+
 .goal-button {
   border: 1px solid #cbd5e1;
   background: #ffffff;
@@ -207,6 +251,10 @@ button:disabled {
   margin-bottom: 14px;
 }
 
+.summary-strip-wide {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .summary-chip {
   margin: 0;
   background: rgba(255, 255, 255, 0.88);
@@ -233,11 +281,20 @@ button:disabled {
   gap: 12px;
 }
 
+.summary-grid-large {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
 .summary-item {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 12px;
   padding: 12px;
+}
+
+.highlight-item {
+  background: linear-gradient(135deg, #eef2ff, #e0f2fe);
+  border-color: #93c5fd;
 }
 
 .summary-item p {
@@ -291,11 +348,19 @@ button:disabled {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .summary-grid-large {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .summary-strip {
     grid-template-columns: 1fr;
   }
 
   .goal-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .bank-grid {
     grid-template-columns: 1fr;
   }
 }

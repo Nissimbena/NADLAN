@@ -4,6 +4,15 @@ import express from "express";
 const app = express();
 const port = Number(process.env.PORT) || 8001;
 
+type BuyerType = "firstHome" | "upgrader" | "investor";
+
+type BankOffer = {
+  id: string;
+  name: string;
+  annualInterestRatePercent: number;
+  note: string;
+};
+
 type PropertyDeal = {
   id: string;
   title: string;
@@ -19,30 +28,82 @@ type PropertyDeal = {
 };
 
 type FinancialProfileInput = {
+  buyerType: BuyerType;
   availableEquity: number;
-  monthlyNetIncome: number;
-  targetMonthlyRepayment: number;
+  primaryMonthlyIncome: number;
+  spouseMonthlyIncome: number;
+  existingMonthlyLoanRepayments: number;
+  mortgageTermYears: number;
+  selectedBankId: string;
 };
 
 type FinancialCapacity = {
-  maxRepaymentByIncome: number;
-  effectiveMonthlyRepayment: number;
-  estimatedMaxLoanAmount: number;
-  estimatedMaxPurchasePriceByEquity: number;
-  estimatedMaxPurchasePriceByRepayment: number;
-  recommendedMaxPurchasePrice: number;
+  totalMonthlyIncome: number;
+  disposableMonthlyIncome: number;
+  maxMonthlyRepayment: number;
+  maxFinancingRatio: number;
+  maxLoanByEquity: number;
+  maxLoanByIncome: number;
+  maxApprovedMortgage: number;
+  maxPurchaseBudget: number;
+  mortgageTermYears: number;
+  annualInterestRatePercent: number;
+  estimatedMonthlyRepaymentForMaxMortgage: number;
+  bindingConstraint: "equity" | "income";
+  selectedBankOffer: BankOffer;
 };
 
 type DealMatch = {
   deal: PropertyDeal;
-  estimatedLoanAmount: number;
-  estimatedMonthlyMortgage: number;
+  requiredLoanAmount: number;
+  requiredMonthlyMortgage: number;
   monthlyCashflowNet: number;
   grossYieldPercent: number;
   matchScore: number;
-  affordableByRepayment: boolean;
   affordableByBudget: boolean;
+  affordableByRepayment: boolean;
+  affordableByEquity: boolean;
+  relevant: boolean;
 };
+
+const BANK_OFFERS: BankOffer[] = [
+  {
+    id: "mizrahi-tefahot",
+    name: "מזרחי טפחות",
+    annualInterestRatePercent: 4.85,
+    note: "ריבית תחרותית למסלולי מגורים",
+  },
+  {
+    id: "leumi",
+    name: "בנק לאומי",
+    annualInterestRatePercent: 4.9,
+    note: "מסלול דיגיטלי מהיר",
+  },
+  {
+    id: "hapoalim",
+    name: "בנק הפועלים",
+    annualInterestRatePercent: 4.98,
+    note: "הצעה מאוזנת עם פריסה רחבה",
+  },
+  {
+    id: "discount",
+    name: "בנק דיסקונט",
+    annualInterestRatePercent: 5.04,
+    note: "ריבית קרובה לשוק למשא ומתן",
+  },
+  {
+    id: "beinleumi",
+    name: "הבנק הבינלאומי",
+    annualInterestRatePercent: 5.08,
+    note: "מסלול שמרני ללקוחות יציבים",
+  },
+  {
+    id: "jerusalem",
+    name: "בנק ירושלים",
+    annualInterestRatePercent: 5.12,
+    note: "מתאים לעסקאות נישה",
+  },
+];
 
 const deals: PropertyDeal[] = [
   {
@@ -138,54 +199,41 @@ const deals: PropertyDeal[] = [
   },
 ];
 
-const ANNUAL_INTEREST_RATE = 0.047;
-const MORTGAGE_TERM_YEARS = 30;
-
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
 
 const round = (value: number) => Math.round(value);
+const parseNumber = (value: unknown) => Number(value);
 
-const parseProfileInput = (input: unknown): FinancialProfileInput | null => {
-  if (!input || typeof input !== "object") {
-    return null;
+const getMaxFinancingRatio = (buyerType: BuyerType) => {
+  if (buyerType === "firstHome") {
+    return 0.75;
   }
-
-  const candidate = input as Record<string, unknown>;
-  const availableEquity = Number(candidate.availableEquity);
-  const monthlyNetIncome = Number(candidate.monthlyNetIncome);
-  const targetMonthlyRepayment = Number(candidate.targetMonthlyRepayment);
-
-  if (
-    !Number.isFinite(availableEquity) ||
-    !Number.isFinite(monthlyNetIncome) ||
-    !Number.isFinite(targetMonthlyRepayment)
-  ) {
-    return null;
+  if (buyerType === "upgrader") {
+    return 0.7;
   }
-
-  if (
-    availableEquity <= 0 ||
-    monthlyNetIncome <= 0 ||
-    targetMonthlyRepayment <= 0
-  ) {
-    return null;
-  }
-
-  return {
-    availableEquity,
-    monthlyNetIncome,
-    targetMonthlyRepayment,
-  };
+  return 0.5;
 };
 
-const estimateMonthlyMortgagePayment = (loanAmount: number) => {
+const getSelectedBankOffer = (selectedBankId?: string) =>
+  BANK_OFFERS.find((bank) => bank.id === selectedBankId) ?? BANK_OFFERS[0];
+
+const estimateMonthlyMortgagePayment = (
+  loanAmount: number,
+  annualInterestRatePercent: number,
+  mortgageTermYears: number,
+) => {
   if (loanAmount <= 0) {
     return 0;
   }
 
-  const monthlyRate = ANNUAL_INTEREST_RATE / 12;
-  const totalMonths = MORTGAGE_TERM_YEARS * 12;
+  const monthlyRate = annualInterestRatePercent / 100 / 12;
+  const totalMonths = mortgageTermYears * 12;
+
+  if (monthlyRate <= 0) {
+    return round(loanAmount / Math.max(totalMonths, 1));
+  }
+
   const growth = Math.pow(1 + monthlyRate, totalMonths);
   const payment =
     (loanAmount * monthlyRate * growth) / Math.max(growth - 1, Number.EPSILON);
@@ -193,34 +241,132 @@ const estimateMonthlyMortgagePayment = (loanAmount: number) => {
   return round(payment);
 };
 
+const estimateLoanFromMonthlyPayment = (
+  monthlyPayment: number,
+  annualInterestRatePercent: number,
+  mortgageTermYears: number,
+) => {
+  if (monthlyPayment <= 0) {
+    return 0;
+  }
+
+  const monthlyRate = annualInterestRatePercent / 100 / 12;
+  const totalMonths = mortgageTermYears * 12;
+
+  if (monthlyRate <= 0) {
+    return round(monthlyPayment * totalMonths);
+  }
+
+  const loanAmount =
+    monthlyPayment *
+    ((1 - Math.pow(1 + monthlyRate, -totalMonths)) / monthlyRate);
+
+  return round(loanAmount);
+};
+
+const parseProfileInput = (input: unknown): FinancialProfileInput | null => {
+  if (!input || typeof input !== "object") {
+    return null;
+  }
+
+  const candidate = input as Record<string, unknown>;
+  const buyerType = candidate.buyerType;
+
+  if (
+    buyerType !== "firstHome" &&
+    buyerType !== "upgrader" &&
+    buyerType !== "investor"
+  ) {
+    return null;
+  }
+
+  const availableEquity = parseNumber(candidate.availableEquity);
+  const primaryMonthlyIncome = parseNumber(candidate.primaryMonthlyIncome);
+  const spouseMonthlyIncome = parseNumber(candidate.spouseMonthlyIncome ?? 0);
+  const existingMonthlyLoanRepayments = parseNumber(
+    candidate.existingMonthlyLoanRepayments ?? 0,
+  );
+  const mortgageTermYears = parseNumber(candidate.mortgageTermYears);
+  const selectedBankId = String(candidate.selectedBankId ?? "");
+
+  if (
+    !Number.isFinite(availableEquity) ||
+    !Number.isFinite(primaryMonthlyIncome) ||
+    !Number.isFinite(spouseMonthlyIncome) ||
+    !Number.isFinite(existingMonthlyLoanRepayments) ||
+    !Number.isFinite(mortgageTermYears)
+  ) {
+    return null;
+  }
+
+  if (
+    availableEquity <= 0 ||
+    primaryMonthlyIncome <= 0 ||
+    spouseMonthlyIncome < 0 ||
+    existingMonthlyLoanRepayments < 0 ||
+    mortgageTermYears <= 0 ||
+    mortgageTermYears > 30
+  ) {
+    return null;
+  }
+
+  return {
+    buyerType,
+    availableEquity,
+    primaryMonthlyIncome,
+    spouseMonthlyIncome,
+    existingMonthlyLoanRepayments,
+    mortgageTermYears,
+    selectedBankId,
+  };
+};
+
 const evaluateFinancialCapacity = (
   profile: FinancialProfileInput,
 ): FinancialCapacity => {
-  const maxRepaymentByIncome = round(profile.monthlyNetIncome * 0.35);
-  const effectiveMonthlyRepayment = Math.min(
-    profile.targetMonthlyRepayment,
-    maxRepaymentByIncome,
+  const selectedBankOffer = getSelectedBankOffer(profile.selectedBankId);
+  const annualInterestRatePercent = selectedBankOffer.annualInterestRatePercent;
+  const totalMonthlyIncome = round(
+    profile.primaryMonthlyIncome + profile.spouseMonthlyIncome,
   );
-
-  const estimatedMaxLoanAmount = round(effectiveMonthlyRepayment * 200);
-  const estimatedMaxPurchasePriceByEquity = round(
-    profile.availableEquity / 0.3,
+  const disposableMonthlyIncome = round(
+    totalMonthlyIncome - profile.existingMonthlyLoanRepayments,
   );
-  const estimatedMaxPurchasePriceByRepayment = round(
-    profile.availableEquity + estimatedMaxLoanAmount,
+  const maxMonthlyRepayment = round(Math.max(disposableMonthlyIncome, 0) * 0.4);
+  const maxFinancingRatio = getMaxFinancingRatio(profile.buyerType);
+  const maxLoanByEquity = round(
+    profile.availableEquity * (maxFinancingRatio / (1 - maxFinancingRatio)),
   );
-  const recommendedMaxPurchasePrice = Math.min(
-    estimatedMaxPurchasePriceByEquity,
-    estimatedMaxPurchasePriceByRepayment,
+  const maxLoanByIncome = estimateLoanFromMonthlyPayment(
+    maxMonthlyRepayment,
+    annualInterestRatePercent,
+    profile.mortgageTermYears,
   );
+  const maxApprovedMortgage = Math.min(maxLoanByEquity, maxLoanByIncome);
+  const maxPurchaseBudget = round(
+    profile.availableEquity + maxApprovedMortgage,
+  );
+  const estimatedMonthlyRepaymentForMaxMortgage =
+    estimateMonthlyMortgagePayment(
+      maxApprovedMortgage,
+      annualInterestRatePercent,
+      profile.mortgageTermYears,
+    );
 
   return {
-    maxRepaymentByIncome,
-    effectiveMonthlyRepayment,
-    estimatedMaxLoanAmount,
-    estimatedMaxPurchasePriceByEquity,
-    estimatedMaxPurchasePriceByRepayment,
-    recommendedMaxPurchasePrice,
+    totalMonthlyIncome,
+    disposableMonthlyIncome,
+    maxMonthlyRepayment,
+    maxFinancingRatio,
+    maxLoanByEquity,
+    maxLoanByIncome,
+    maxApprovedMortgage,
+    maxPurchaseBudget,
+    mortgageTermYears: profile.mortgageTermYears,
+    annualInterestRatePercent,
+    estimatedMonthlyRepaymentForMaxMortgage,
+    bindingConstraint: maxLoanByEquity <= maxLoanByIncome ? "equity" : "income",
+    selectedBankOffer,
   };
 };
 
@@ -229,22 +375,26 @@ const buildDealMatch = (
   profile: FinancialProfileInput,
   capacity: FinancialCapacity,
 ): DealMatch => {
-  const estimatedLoanAmount = Math.max(
+  const minRequiredEquity = round(
+    deal.purchasePrice * (1 - capacity.maxFinancingRatio),
+  );
+  const requiredLoanAmount = Math.max(
     0,
     round(deal.purchasePrice - profile.availableEquity),
   );
-  const estimatedMonthlyMortgage =
-    estimateMonthlyMortgagePayment(estimatedLoanAmount);
-  const monthlyCashflowNet = round(
-    deal.expectedRent - estimatedMonthlyMortgage,
+  const requiredMonthlyMortgage = estimateMonthlyMortgagePayment(
+    requiredLoanAmount,
+    capacity.annualInterestRatePercent,
+    profile.mortgageTermYears,
   );
+  const monthlyCashflowNet = round(deal.expectedRent - requiredMonthlyMortgage);
   const grossYieldPercent = Number(
     ((deal.expectedRent * 12 * 100) / deal.purchasePrice).toFixed(2),
   );
 
   const repaymentRatio =
-    capacity.effectiveMonthlyRepayment > 0
-      ? estimatedMonthlyMortgage / capacity.effectiveMonthlyRepayment
+    capacity.maxMonthlyRepayment > 0
+      ? requiredMonthlyMortgage / capacity.maxMonthlyRepayment
       : 999;
   const repaymentScore = clamp(
     round(100 - Math.max(0, repaymentRatio - 1) * 140),
@@ -253,32 +403,38 @@ const buildDealMatch = (
   );
   const cashflowScore = clamp(round((monthlyCashflowNet + 2000) / 40), 0, 100);
   const yieldScore = clamp(round((grossYieldPercent / 8) * 100), 0, 100);
-
   const budgetSafetyRatio =
-    capacity.recommendedMaxPurchasePrice > 0
-      ? (capacity.recommendedMaxPurchasePrice - deal.purchasePrice) /
-        capacity.recommendedMaxPurchasePrice
+    capacity.maxPurchaseBudget > 0
+      ? (capacity.maxPurchaseBudget - deal.purchasePrice) /
+        capacity.maxPurchaseBudget
       : -1;
   const safetyScore = clamp(round((budgetSafetyRatio + 0.2) * 100), 0, 100);
 
-  const matchScore = round(
-    repaymentScore * 0.4 +
-      cashflowScore * 0.3 +
-      yieldScore * 0.2 +
-      safetyScore * 0.1,
-  );
+  const affordableByEquity = profile.availableEquity >= minRequiredEquity;
+  const affordableByBudget =
+    requiredLoanAmount <= capacity.maxApprovedMortgage &&
+    deal.purchasePrice <= capacity.maxPurchaseBudget;
+  const affordableByRepayment =
+    requiredMonthlyMortgage <= capacity.maxMonthlyRepayment;
+  const relevant =
+    affordableByEquity && affordableByBudget && affordableByRepayment;
 
   return {
     deal,
-    estimatedLoanAmount,
-    estimatedMonthlyMortgage,
+    requiredLoanAmount,
+    requiredMonthlyMortgage,
     monthlyCashflowNet,
     grossYieldPercent,
-    matchScore,
-    affordableByRepayment:
-      estimatedMonthlyMortgage <= capacity.effectiveMonthlyRepayment,
-    affordableByBudget:
-      deal.purchasePrice <= capacity.recommendedMaxPurchasePrice,
+    matchScore: round(
+      repaymentScore * 0.4 +
+        cashflowScore * 0.25 +
+        yieldScore * 0.15 +
+        safetyScore * 0.2,
+    ),
+    affordableByBudget,
+    affordableByRepayment,
+    affordableByEquity,
+    relevant,
   };
 };
 
@@ -296,7 +452,14 @@ app.get("/api/health", (_req, res) => {
 app.get("/api", (_req, res) => {
   res.json({
     message:
-      "NADLAN backend is running. Financial matching MVP uses in-memory mock deals.",
+      "NADLAN backend is running. Mortgage matching MVP uses in-memory mock deals and bank offers.",
+  });
+});
+
+app.get("/api/banks", (_req, res) => {
+  res.json({
+    items: BANK_OFFERS,
+    defaultBankId: BANK_OFFERS[0].id,
   });
 });
 
@@ -306,7 +469,7 @@ app.post("/api/profiles/evaluate", (req, res) => {
   if (!profile) {
     res.status(400).json({
       message:
-        "Invalid input. expected: availableEquity, monthlyNetIncome, targetMonthlyRepayment as positive numbers.",
+        "Invalid input. expected: buyerType, availableEquity, primaryMonthlyIncome, spouseMonthlyIncome, existingMonthlyLoanRepayments, mortgageTermYears, selectedBankId.",
     });
     return;
   }
@@ -316,50 +479,44 @@ app.post("/api/profiles/evaluate", (req, res) => {
   res.json({
     profile,
     capacity,
+    bankOffers: BANK_OFFERS,
   });
 });
 
 app.get("/api/deals/matches", (req, res) => {
   const profile = parseProfileInput({
+    buyerType: req.query.buyerType,
     availableEquity: req.query.availableEquity,
-    monthlyNetIncome: req.query.monthlyNetIncome,
-    targetMonthlyRepayment: req.query.targetMonthlyRepayment,
+    primaryMonthlyIncome: req.query.primaryMonthlyIncome,
+    spouseMonthlyIncome: req.query.spouseMonthlyIncome,
+    existingMonthlyLoanRepayments: req.query.existingMonthlyLoanRepayments,
+    mortgageTermYears: req.query.mortgageTermYears,
+    selectedBankId: req.query.selectedBankId,
   });
 
   if (!profile) {
     res.status(400).json({
       message:
-        "Missing required query params: availableEquity, monthlyNetIncome, targetMonthlyRepayment",
+        "Missing required query params: buyerType, availableEquity, primaryMonthlyIncome, spouseMonthlyIncome, existingMonthlyLoanRepayments, mortgageTermYears, selectedBankId",
     });
     return;
   }
 
   const city = typeof req.query.city === "string" ? req.query.city.trim() : "";
-  const maxPrice = Number(req.query.maxPrice);
-  const minScore = Number(req.query.minScore);
-
   const capacity = evaluateFinancialCapacity(profile);
 
-  let filteredDeals = deals.filter((deal) => {
-    const cityMatch = city
-      ? deal.city.toLowerCase().includes(city.toLowerCase())
-      : true;
-    const priceMatch = Number.isFinite(maxPrice)
-      ? deal.purchasePrice <= maxPrice
-      : true;
-    return cityMatch && priceMatch;
-  });
-
-  const matches = filteredDeals
-    .map((deal) => buildDealMatch(deal, profile, capacity))
-    .filter((match) =>
-      Number.isFinite(minScore) ? match.matchScore >= minScore : true,
+  const matches = deals
+    .filter((deal) =>
+      city ? deal.city.toLowerCase().includes(city.toLowerCase()) : true,
     )
+    .map((deal) => buildDealMatch(deal, profile, capacity))
+    .filter((match) => match.relevant)
     .sort((a, b) => b.matchScore - a.matchScore);
 
   res.json({
     profile,
     capacity,
+    bankOffers: BANK_OFFERS,
     total: matches.length,
     items: matches,
   });
@@ -374,18 +531,19 @@ app.get("/api/deals/:id", (req, res) => {
   }
 
   const profile = parseProfileInput({
+    buyerType: req.query.buyerType,
     availableEquity: req.query.availableEquity,
-    monthlyNetIncome: req.query.monthlyNetIncome,
-    targetMonthlyRepayment: req.query.targetMonthlyRepayment,
+    primaryMonthlyIncome: req.query.primaryMonthlyIncome,
+    spouseMonthlyIncome: req.query.spouseMonthlyIncome,
+    existingMonthlyLoanRepayments: req.query.existingMonthlyLoanRepayments,
+    mortgageTermYears: req.query.mortgageTermYears,
+    selectedBankId: req.query.selectedBankId,
   });
 
   if (!profile) {
     res.json({
       deal,
-      assumptions: {
-        annualInterestRate: ANNUAL_INTEREST_RATE,
-        mortgageTermYears: MORTGAGE_TERM_YEARS,
-      },
+      bankOffers: BANK_OFFERS,
     });
     return;
   }
@@ -396,24 +554,8 @@ app.get("/api/deals/:id", (req, res) => {
   res.json({
     profile,
     capacity,
+    bankOffers: BANK_OFFERS,
     match,
-    assumptions: {
-      annualInterestRate: ANNUAL_INTEREST_RATE,
-      mortgageTermYears: MORTGAGE_TERM_YEARS,
-    },
-  });
-});
-
-app.get("/api/listings", (_req, res) => {
-  res.json({
-    message:
-      "Legacy prototype endpoint. use /api/profiles/evaluate and /api/deals/matches for financial matching flow.",
-  });
-});
-
-app.get("/api/listings/:id", (_req, res) => {
-  res.status(410).json({
-    message: "Listing endpoint replaced by /api/deals/:id",
   });
 });
 
