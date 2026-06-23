@@ -277,6 +277,15 @@ button:disabled {
   margin-top: 12px;
 }
 
+.notice {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  padding: 10px;
+  margin-top: 12px;
+}
+
 @media (max-width: 840px) {
   .summary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

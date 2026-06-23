@@ -54,10 +54,218 @@ type MatchesResponse = {
 
 type PurchaseGoal = "residence" | "investment";
 
+const DEMO_DEALS: Deal[] = [
+  {
+    id: "1",
+    title: "דירת 3 חדרים משופצת",
+    city: "תל אביב",
+    neighborhood: "פלורנטין",
+    purchasePrice: 3250000,
+    expectedRent: 8300,
+    rooms: 3,
+    sqm: 72,
+    floor: 2,
+    description: "דירה מוארת עם מרפסת קטנה, קרובה לתחבורה ציבורית.",
+    source: "mock",
+  },
+  {
+    id: "2",
+    title: "דירת 4 חדרים למשפחה",
+    city: "חיפה",
+    neighborhood: "כרמל",
+    purchasePrice: 1980000,
+    expectedRent: 5700,
+    rooms: 4,
+    sqm: 98,
+    floor: 5,
+    description: "בניין עם מעלית וחניה, אזור שקט ומבוקש.",
+    source: "mock",
+  },
+  {
+    id: "3",
+    title: "פנטהאוז 5 חדרים",
+    city: "ירושלים",
+    neighborhood: "רחביה",
+    purchasePrice: 4650000,
+    expectedRent: 12800,
+    rooms: 5,
+    sqm: 146,
+    floor: 7,
+    description: "נוף פתוח, מרפסת גדולה, מטבח חדש.",
+    source: "mock",
+  },
+  {
+    id: "4",
+    title: "דירת 2 חדרים להשקעה",
+    city: "באר שבע",
+    neighborhood: "נווה זאב",
+    purchasePrice: 1090000,
+    expectedRent: 3400,
+    rooms: 2,
+    sqm: 54,
+    floor: 1,
+    description: "מתאימה למשקיעים, תשואה נאה באזור סטודנטיאלי.",
+    source: "mock",
+  },
+  {
+    id: "5",
+    title: "דירת 4 חדרים חדשה",
+    city: "נתניה",
+    neighborhood: "עיר ימים",
+    purchasePrice: 2890000,
+    expectedRent: 7600,
+    rooms: 4,
+    sqm: 104,
+    floor: 10,
+    description: "פרויקט חדש, קרוב לים, כולל ממ״ד ומרפסת שמש.",
+    source: "mock",
+  },
+  {
+    id: "6",
+    title: "דירת 3 חדרים ליד אוניברסיטה",
+    city: "באר שבע",
+    neighborhood: "שכונה ד׳",
+    purchasePrice: 980000,
+    expectedRent: 3200,
+    rooms: 3,
+    sqm: 68,
+    floor: 3,
+    description: "מתאימה להשכרה לסטודנטים, ביקוש קבוע באזור.",
+    source: "mock",
+  },
+  {
+    id: "7",
+    title: "דירת 3.5 חדרים בבניין שמור",
+    city: "חדרה",
+    neighborhood: "מרכז העיר",
+    purchasePrice: 1420000,
+    expectedRent: 4300,
+    rooms: 3.5,
+    sqm: 82,
+    floor: 4,
+    description: "בניין מטופח, קרוב לתחבורה ולמרכזי מסחר.",
+    source: "mock",
+  },
+];
+
+const ANNUAL_INTEREST_RATE = 0.047;
+const MORTGAGE_TERM_YEARS = 30;
+
+const clamp = (value: number, min: number, max: number) =>
+  Math.max(min, Math.min(max, value));
+
+const round = (value: number) => Math.round(value);
+
+const evaluateFinancialCapacity = (
+  profile: FinancialProfile,
+): FinancialCapacity => {
+  const maxRepaymentByIncome = round(profile.monthlyNetIncome * 0.35);
+  const effectiveMonthlyRepayment = Math.min(
+    profile.targetMonthlyRepayment,
+    maxRepaymentByIncome,
+  );
+
+  const estimatedMaxLoanAmount = round(effectiveMonthlyRepayment * 200);
+  const estimatedMaxPurchasePriceByEquity = round(
+    profile.availableEquity / 0.3,
+  );
+  const estimatedMaxPurchasePriceByRepayment = round(
+    profile.availableEquity + estimatedMaxLoanAmount,
+  );
+  const recommendedMaxPurchasePrice = Math.min(
+    estimatedMaxPurchasePriceByEquity,
+    estimatedMaxPurchasePriceByRepayment,
+  );
+
+  return {
+    maxRepaymentByIncome,
+    effectiveMonthlyRepayment,
+    estimatedMaxLoanAmount,
+    estimatedMaxPurchasePriceByEquity,
+    estimatedMaxPurchasePriceByRepayment,
+    recommendedMaxPurchasePrice,
+  };
+};
+
+const estimateMonthlyMortgagePayment = (loanAmount: number) => {
+  if (loanAmount <= 0) {
+    return 0;
+  }
+
+  const monthlyRate = ANNUAL_INTEREST_RATE / 12;
+  const totalMonths = MORTGAGE_TERM_YEARS * 12;
+  const growth = Math.pow(1 + monthlyRate, totalMonths);
+  const payment =
+    (loanAmount * monthlyRate * growth) / Math.max(growth - 1, Number.EPSILON);
+
+  return round(payment);
+};
+
+const buildDealMatch = (
+  deal: Deal,
+  profile: FinancialProfile,
+  capacity: FinancialCapacity,
+): DealMatch => {
+  const estimatedLoanAmount = Math.max(
+    0,
+    round(deal.purchasePrice - profile.availableEquity),
+  );
+  const estimatedMonthlyMortgage =
+    estimateMonthlyMortgagePayment(estimatedLoanAmount);
+  const monthlyCashflowNet = round(
+    deal.expectedRent - estimatedMonthlyMortgage,
+  );
+  const grossYieldPercent = Number(
+    ((deal.expectedRent * 12 * 100) / deal.purchasePrice).toFixed(2),
+  );
+
+  const repaymentRatio =
+    capacity.effectiveMonthlyRepayment > 0
+      ? estimatedMonthlyMortgage / capacity.effectiveMonthlyRepayment
+      : 999;
+  const repaymentScore = clamp(
+    round(100 - Math.max(0, repaymentRatio - 1) * 140),
+    0,
+    100,
+  );
+  const cashflowScore = clamp(round((monthlyCashflowNet + 2000) / 40), 0, 100);
+  const yieldScore = clamp(round((grossYieldPercent / 8) * 100), 0, 100);
+
+  const budgetSafetyRatio =
+    capacity.recommendedMaxPurchasePrice > 0
+      ? (capacity.recommendedMaxPurchasePrice - deal.purchasePrice) /
+        capacity.recommendedMaxPurchasePrice
+      : -1;
+  const safetyScore = clamp(round((budgetSafetyRatio + 0.2) * 100), 0, 100);
+
+  const matchScore = round(
+    repaymentScore * 0.4 +
+      cashflowScore * 0.3 +
+      yieldScore * 0.2 +
+      safetyScore * 0.1,
+  );
+
+  return {
+    deal,
+    estimatedLoanAmount,
+    estimatedMonthlyMortgage,
+    monthlyCashflowNet,
+    grossYieldPercent,
+    matchScore,
+    affordableByRepayment:
+      estimatedMonthlyMortgage <= capacity.effectiveMonthlyRepayment,
+    affordableByBudget:
+      deal.purchasePrice <= capacity.recommendedMaxPurchasePrice,
+  };
+};
+
 function App() {
   const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)
     ?.trim()
     .replace(/\/$/, "");
+
+  const useMockMode =
+    String(import.meta.env.VITE_USE_MOCK || "false") === "true";
 
   const apiUrl = (path: string) => {
     if (apiBaseUrl) {
@@ -82,6 +290,9 @@ function App() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(
+    useMockMode ? "מצב דמו פעיל (ללא שרת חיצוני)." : null,
+  );
 
   const totalSteps = 7;
   const progressPercent = ((currentStep + 1) / totalSteps) * 100;
@@ -135,6 +346,34 @@ function App() {
     return null;
   };
 
+  const runMatchingLocal = (profile: FinancialProfile) => {
+    const calculatedCapacity = evaluateFinancialCapacity(profile);
+    const parsedMinScore = Number(minScore);
+    const parsedMaxPrice = Number(maxPrice);
+
+    const items = DEMO_DEALS.filter((deal) => {
+      const cityMatch = city.trim()
+        ? deal.city.toLowerCase().includes(city.trim().toLowerCase())
+        : true;
+      const priceMatch = Number.isFinite(parsedMaxPrice)
+        ? deal.purchasePrice <= parsedMaxPrice
+        : true;
+
+      return cityMatch && priceMatch;
+    })
+      .map((deal) => buildDealMatch(deal, profile, calculatedCapacity))
+      .filter((match) =>
+        Number.isFinite(parsedMinScore)
+          ? match.matchScore >= parsedMinScore
+          : true,
+      )
+      .sort((a, b) => b.matchScore - a.matchScore);
+
+    setCapacity(calculatedCapacity);
+    setMatches(items);
+    setTotal(items.length);
+  };
+
   const runMatching = () => {
     const profilePayload = {
       availableEquity: Number(availableEquity),
@@ -156,6 +395,12 @@ function App() {
 
     setLoading(true);
     setError(null);
+
+    if (useMockMode) {
+      runMatchingLocal(profilePayload);
+      setLoading(false);
+      return;
+    }
 
     fetch(apiUrl("/api/profiles/evaluate"), {
       method: "POST",
@@ -203,11 +448,9 @@ function App() {
         setMatches(matchesData.items);
         setTotal(matchesData.total);
       })
-      .catch((err: Error) => {
-        setError(err.message);
-        setMatches([]);
-        setTotal(0);
-        setCapacity(null);
+      .catch(() => {
+        runMatchingLocal(profilePayload);
+        setNotice("שרת לא זמין כרגע — מוצגים נתוני דמו.");
       })
       .finally(() => {
         setLoading(false);
@@ -402,6 +645,7 @@ function App() {
 
         {renderCurrentQuestion()}
 
+        {notice && <p className="notice">{notice}</p>}
         {error && <p className="error">{error}</p>}
 
         <div className="wizard-actions">

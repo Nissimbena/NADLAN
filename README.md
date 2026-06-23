@@ -72,6 +72,22 @@ Review `docs/product-sketch-he.md`, then continue to next phase:
 
 To open the app from a public URL (not just GitHub code), deploy backend + frontend:
 
+### Option 0 (100% free): GitHub Pages demo link
+
+This repository includes an automated GitHub Pages deployment for the frontend with demo/mock data.
+
+Expected app URL:
+
+- `https://nissimbena.github.io/NADLAN/`
+
+Setup once in GitHub:
+
+1. Open repository `Settings` -> `Pages`
+2. Under `Build and deployment`, set `Source` to `GitHub Actions`
+3. Push to `main` (or run the workflow manually from `Actions`)
+
+After deploy completes, the link above opens the app directly.
+
 ### Option A (recommended): Render (backend) + Vercel (frontend)
 
 1. Deploy backend to Render:
