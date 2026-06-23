@@ -1,18 +1,31 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+
+type PurchaseGoal = "residence" | "investment";
+type BuyerType = "firstHome" | "upgrader" | "investor";
 
 type FinancialProfile = {
+  buyerType: BuyerType;
   availableEquity: number;
-  monthlyNetIncome: number;
-  targetMonthlyRepayment: number;
+  primaryMonthlyIncome: number;
+  spouseMonthlyIncome: number;
+  existingMonthlyLoanRepayments: number;
+  mortgageTermYears: number;
+  annualInterestRatePercent: number;
 };
 
 type FinancialCapacity = {
-  maxRepaymentByIncome: number;
-  effectiveMonthlyRepayment: number;
-  estimatedMaxLoanAmount: number;
-  estimatedMaxPurchasePriceByEquity: number;
-  estimatedMaxPurchasePriceByRepayment: number;
-  recommendedMaxPurchasePrice: number;
+  totalMonthlyIncome: number;
+  disposableMonthlyIncome: number;
+  maxMonthlyRepayment: number;
+  maxFinancingRatio: number;
+  maxLoanByEquity: number;
+  maxLoanByIncome: number;
+  maxApprovedMortgage: number;
+  maxPurchaseBudget: number;
+  mortgageTermYears: number;
+  annualInterestRatePercent: number;
+  estimatedMonthlyRepaymentForMaxMortgage: number;
+  bindingConstraint: "equity" | "income";
 };
 
 type Deal = {
@@ -31,13 +44,15 @@ type Deal = {
 
 type DealMatch = {
   deal: Deal;
-  estimatedLoanAmount: number;
-  estimatedMonthlyMortgage: number;
+  requiredLoanAmount: number;
+  requiredMonthlyMortgage: number;
   monthlyCashflowNet: number;
   grossYieldPercent: number;
   matchScore: number;
-  affordableByRepayment: boolean;
   affordableByBudget: boolean;
+  affordableByRepayment: boolean;
+  affordableByEquity: boolean;
+  relevant: boolean;
 };
 
 type EvaluateResponse = {
@@ -52,7 +67,17 @@ type MatchesResponse = {
   items: DealMatch[];
 };
 
-type PurchaseGoal = "residence" | "investment";
+type StepKey =
+  | "purchaseGoal"
+  | "buyerType"
+  | "hasPartner"
+  | "primaryIncome"
+  | "spouseIncome"
+  | "availableEquity"
+  | "existingLoans"
+  | "mortgageTermYears"
+  | "annualInterestRate"
+  | "city";
 
 const DEMO_DEALS: Deal[] = [
   {
@@ -148,52 +173,37 @@ const DEMO_DEALS: Deal[] = [
   },
 ];
 
-const ANNUAL_INTEREST_RATE = 0.047;
-const MORTGAGE_TERM_YEARS = 30;
-
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
 
 const round = (value: number) => Math.round(value);
 
-const evaluateFinancialCapacity = (
-  profile: FinancialProfile,
-): FinancialCapacity => {
-  const maxRepaymentByIncome = round(profile.monthlyNetIncome * 0.35);
-  const effectiveMonthlyRepayment = Math.min(
-    profile.targetMonthlyRepayment,
-    maxRepaymentByIncome,
-  );
-
-  const estimatedMaxLoanAmount = round(effectiveMonthlyRepayment * 200);
-  const estimatedMaxPurchasePriceByEquity = round(
-    profile.availableEquity / 0.3,
-  );
-  const estimatedMaxPurchasePriceByRepayment = round(
-    profile.availableEquity + estimatedMaxLoanAmount,
-  );
-  const recommendedMaxPurchasePrice = Math.min(
-    estimatedMaxPurchasePriceByEquity,
-    estimatedMaxPurchasePriceByRepayment,
-  );
-
-  return {
-    maxRepaymentByIncome,
-    effectiveMonthlyRepayment,
-    estimatedMaxLoanAmount,
-    estimatedMaxPurchasePriceByEquity,
-    estimatedMaxPurchasePriceByRepayment,
-    recommendedMaxPurchasePrice,
-  };
+const getMaxFinancingRatio = (buyerType: BuyerType) => {
+  if (buyerType === "firstHome") {
+    return 0.75;
+  }
+  if (buyerType === "upgrader") {
+    return 0.7;
+  }
+  return 0.5;
 };
 
-const estimateMonthlyMortgagePayment = (loanAmount: number) => {
+const estimateMonthlyMortgagePayment = (
+  loanAmount: number,
+  annualInterestRatePercent: number,
+  mortgageTermYears: number,
+) => {
   if (loanAmount <= 0) {
     return 0;
   }
 
-  const monthlyRate = ANNUAL_INTEREST_RATE / 12;
-  const totalMonths = MORTGAGE_TERM_YEARS * 12;
+  const monthlyRate = annualInterestRatePercent / 100 / 12;
+  const totalMonths = mortgageTermYears * 12;
+
+  if (monthlyRate <= 0) {
+    return round(loanAmount / Math.max(totalMonths, 1));
+  }
+
   const growth = Math.pow(1 + monthlyRate, totalMonths);
   const payment =
     (loanAmount * monthlyRate * growth) / Math.max(growth - 1, Number.EPSILON);
@@ -201,27 +211,100 @@ const estimateMonthlyMortgagePayment = (loanAmount: number) => {
   return round(payment);
 };
 
+const estimateLoanFromMonthlyPayment = (
+  monthlyPayment: number,
+  annualInterestRatePercent: number,
+  mortgageTermYears: number,
+) => {
+  if (monthlyPayment <= 0) {
+    return 0;
+  }
+
+  const monthlyRate = annualInterestRatePercent / 100 / 12;
+  const totalMonths = mortgageTermYears * 12;
+
+  if (monthlyRate <= 0) {
+    return round(monthlyPayment * totalMonths);
+  }
+
+  const loanAmount =
+    monthlyPayment *
+    ((1 - Math.pow(1 + monthlyRate, -totalMonths)) / monthlyRate);
+
+  return round(loanAmount);
+};
+
+const evaluateFinancialCapacity = (
+  profile: FinancialProfile,
+): FinancialCapacity => {
+  const totalMonthlyIncome = round(
+    profile.primaryMonthlyIncome + profile.spouseMonthlyIncome,
+  );
+  const disposableMonthlyIncome = round(
+    totalMonthlyIncome - profile.existingMonthlyLoanRepayments,
+  );
+  const maxMonthlyRepayment = round(Math.max(disposableMonthlyIncome, 0) * 0.4);
+  const maxFinancingRatio = getMaxFinancingRatio(profile.buyerType);
+  const maxLoanByEquity = round(
+    profile.availableEquity * (maxFinancingRatio / (1 - maxFinancingRatio)),
+  );
+  const maxLoanByIncome = estimateLoanFromMonthlyPayment(
+    maxMonthlyRepayment,
+    profile.annualInterestRatePercent,
+    profile.mortgageTermYears,
+  );
+  const maxApprovedMortgage = Math.min(maxLoanByEquity, maxLoanByIncome);
+  const maxPurchaseBudget = round(
+    profile.availableEquity + maxApprovedMortgage,
+  );
+  const estimatedMonthlyRepaymentForMaxMortgage =
+    estimateMonthlyMortgagePayment(
+      maxApprovedMortgage,
+      profile.annualInterestRatePercent,
+      profile.mortgageTermYears,
+    );
+
+  return {
+    totalMonthlyIncome,
+    disposableMonthlyIncome,
+    maxMonthlyRepayment,
+    maxFinancingRatio,
+    maxLoanByEquity,
+    maxLoanByIncome,
+    maxApprovedMortgage,
+    maxPurchaseBudget,
+    mortgageTermYears: profile.mortgageTermYears,
+    annualInterestRatePercent: profile.annualInterestRatePercent,
+    estimatedMonthlyRepaymentForMaxMortgage,
+    bindingConstraint: maxLoanByEquity <= maxLoanByIncome ? "equity" : "income",
+  };
+};
+
 const buildDealMatch = (
   deal: Deal,
   profile: FinancialProfile,
   capacity: FinancialCapacity,
 ): DealMatch => {
-  const estimatedLoanAmount = Math.max(
+  const minRequiredEquity = round(
+    deal.purchasePrice * (1 - capacity.maxFinancingRatio),
+  );
+  const requiredLoanAmount = Math.max(
     0,
     round(deal.purchasePrice - profile.availableEquity),
   );
-  const estimatedMonthlyMortgage =
-    estimateMonthlyMortgagePayment(estimatedLoanAmount);
-  const monthlyCashflowNet = round(
-    deal.expectedRent - estimatedMonthlyMortgage,
+  const requiredMonthlyMortgage = estimateMonthlyMortgagePayment(
+    requiredLoanAmount,
+    profile.annualInterestRatePercent,
+    profile.mortgageTermYears,
   );
+  const monthlyCashflowNet = round(deal.expectedRent - requiredMonthlyMortgage);
   const grossYieldPercent = Number(
     ((deal.expectedRent * 12 * 100) / deal.purchasePrice).toFixed(2),
   );
 
   const repaymentRatio =
-    capacity.effectiveMonthlyRepayment > 0
-      ? estimatedMonthlyMortgage / capacity.effectiveMonthlyRepayment
+    capacity.maxMonthlyRepayment > 0
+      ? requiredMonthlyMortgage / capacity.maxMonthlyRepayment
       : 999;
   const repaymentScore = clamp(
     round(100 - Math.max(0, repaymentRatio - 1) * 140),
@@ -230,32 +313,38 @@ const buildDealMatch = (
   );
   const cashflowScore = clamp(round((monthlyCashflowNet + 2000) / 40), 0, 100);
   const yieldScore = clamp(round((grossYieldPercent / 8) * 100), 0, 100);
-
   const budgetSafetyRatio =
-    capacity.recommendedMaxPurchasePrice > 0
-      ? (capacity.recommendedMaxPurchasePrice - deal.purchasePrice) /
-        capacity.recommendedMaxPurchasePrice
+    capacity.maxPurchaseBudget > 0
+      ? (capacity.maxPurchaseBudget - deal.purchasePrice) /
+        capacity.maxPurchaseBudget
       : -1;
   const safetyScore = clamp(round((budgetSafetyRatio + 0.2) * 100), 0, 100);
 
-  const matchScore = round(
-    repaymentScore * 0.4 +
-      cashflowScore * 0.3 +
-      yieldScore * 0.2 +
-      safetyScore * 0.1,
-  );
+  const affordableByEquity = profile.availableEquity >= minRequiredEquity;
+  const affordableByBudget =
+    requiredLoanAmount <= capacity.maxApprovedMortgage &&
+    deal.purchasePrice <= capacity.maxPurchaseBudget;
+  const affordableByRepayment =
+    requiredMonthlyMortgage <= capacity.maxMonthlyRepayment;
+  const relevant =
+    affordableByEquity && affordableByBudget && affordableByRepayment;
 
   return {
     deal,
-    estimatedLoanAmount,
-    estimatedMonthlyMortgage,
+    requiredLoanAmount,
+    requiredMonthlyMortgage,
     monthlyCashflowNet,
     grossYieldPercent,
-    matchScore,
-    affordableByRepayment:
-      estimatedMonthlyMortgage <= capacity.effectiveMonthlyRepayment,
-    affordableByBudget:
-      deal.purchasePrice <= capacity.recommendedMaxPurchasePrice,
+    matchScore: round(
+      repaymentScore * 0.4 +
+        cashflowScore * 0.25 +
+        yieldScore * 0.15 +
+        safetyScore * 0.2,
+    ),
+    affordableByBudget,
+    affordableByRepayment,
+    affordableByEquity,
+    relevant,
   };
 };
 
@@ -263,38 +352,57 @@ function App() {
   const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)
     ?.trim()
     .replace(/\/$/, "");
-
   const useMockMode =
     String(import.meta.env.VITE_USE_MOCK || "false") === "true";
 
-  const apiUrl = (path: string) => {
-    if (apiBaseUrl) {
-      return `${apiBaseUrl}${path}`;
-    }
-    return path;
-  };
+  const apiUrl = (path: string) => (apiBaseUrl ? `${apiBaseUrl}${path}` : path);
 
   const [purchaseGoal, setPurchaseGoal] = useState<PurchaseGoal | null>(null);
-  const [availableEquity, setAvailableEquity] = useState("600000");
-  const [monthlyNetIncome, setMonthlyNetIncome] = useState("18000");
-  const [targetMonthlyRepayment, setTargetMonthlyRepayment] = useState("5500");
+  const [buyerType, setBuyerType] = useState<BuyerType | null>(null);
+  const [hasPartner, setHasPartner] = useState<boolean | null>(null);
+  const [primaryMonthlyIncome, setPrimaryMonthlyIncome] = useState("");
+  const [spouseMonthlyIncome, setSpouseMonthlyIncome] = useState("");
+  const [availableEquity, setAvailableEquity] = useState("");
+  const [existingMonthlyLoanRepayments, setExistingMonthlyLoanRepayments] =
+    useState("");
+  const [mortgageTermYears, setMortgageTermYears] = useState("30");
+  const [annualInterestRatePercent, setAnnualInterestRatePercent] =
+    useState("5");
   const [city, setCity] = useState("");
-  const [maxPrice, setMaxPrice] = useState("");
-  const [minScore, setMinScore] = useState("40");
 
   const [currentStep, setCurrentStep] = useState(0);
   const [hasSubmitted, setHasSubmitted] = useState(false);
-
   const [capacity, setCapacity] = useState<FinancialCapacity | null>(null);
   const [matches, setMatches] = useState<DealMatch[]>([]);
-  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(
     useMockMode ? "מצב דמו פעיל (ללא שרת חיצוני)." : null,
   );
 
-  const totalSteps = 7;
+  const effectiveBuyerType =
+    purchaseGoal === "investment" ? "investor" : buyerType;
+
+  const steps = useMemo<StepKey[]>(() => {
+    const list: StepKey[] = ["purchaseGoal"];
+    if (purchaseGoal === "residence") {
+      list.push("buyerType");
+    }
+    list.push("hasPartner");
+    list.push("primaryIncome");
+    if (hasPartner) {
+      list.push("spouseIncome");
+    }
+    list.push("availableEquity");
+    list.push("existingLoans");
+    list.push("mortgageTermYears");
+    list.push("annualInterestRate");
+    list.push("city");
+    return list;
+  }, [hasPartner, purchaseGoal]);
+
+  const totalSteps = steps.length;
+  const currentStepKey = steps[currentStep];
   const progressPercent = ((currentStep + 1) / totalSteps) * 100;
 
   const formatCurrency = (value: number) =>
@@ -304,7 +412,7 @@ function App() {
       maximumFractionDigits: 0,
     }).format(value);
 
-  const formatPercent = (value: number) => `${value.toFixed(2)}%`;
+  const formatPercent = (value: number) => `${(value * 100).toFixed(0)}%`;
 
   const getGoalLabel = (goal: PurchaseGoal | null) => {
     if (goal === "residence") {
@@ -316,85 +424,131 @@ function App() {
     return "לא הוגדר";
   };
 
+  const getBuyerTypeLabel = (value: BuyerType | null) => {
+    if (value === "firstHome") {
+      return "דירה ראשונה";
+    }
+    if (value === "upgrader") {
+      return "משפר דיור";
+    }
+    if (value === "investor") {
+      return "משקיע";
+    }
+    return "לא הוגדר";
+  };
+
+  const getPartnerLabel = (value: boolean | null) => {
+    if (value === true) {
+      return "יש בן/בת זוג";
+    }
+    if (value === false) {
+      return "ללא בן/בת זוג";
+    }
+    return "טרם נבחר";
+  };
+
   const isPositiveNumber = (value: string) =>
     Number.isFinite(Number(value)) && Number(value) > 0;
 
-  const isMinScoreValid = (value: string) => {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) && parsed >= 0 && parsed <= 100;
-  };
+  const isNonNegativeNumber = (value: string) =>
+    Number.isFinite(Number(value)) && Number(value) >= 0;
 
-  const getStepValidationError = (step: number) => {
-    if (step === 0 && !purchaseGoal) {
-      return "בחר מטרה: דירה למגורים או דירה להשקעה.";
+  const getValidationError = (step: StepKey) => {
+    if (step === "purchaseGoal" && !purchaseGoal) {
+      return "בחר מה אתה מחפש: דירה למגורים או דירה להשקעה.";
     }
-    if (step === 1 && !isPositiveNumber(availableEquity)) {
+    if (step === "buyerType" && purchaseGoal === "residence" && !buyerType) {
+      return "בחר סטטוס רכישה: דירה ראשונה או משפר דיור.";
+    }
+    if (step === "hasPartner" && hasPartner === null) {
+      return "בחר אם קיימת הכנסה נוספת של בן/בת זוג.";
+    }
+    if (step === "primaryIncome" && !isPositiveNumber(primaryMonthlyIncome)) {
+      return "הזן הכנסה ראשית תקינה (מספר חיובי).";
+    }
+    if (step === "spouseIncome" && !isNonNegativeNumber(spouseMonthlyIncome)) {
+      return "הזן הכנסה של בן/בת זוג כמספר 0 או יותר.";
+    }
+    if (step === "availableEquity" && !isPositiveNumber(availableEquity)) {
       return "הזן הון עצמי תקין (מספר חיובי).";
     }
-    if (step === 2 && !isPositiveNumber(monthlyNetIncome)) {
-      return "הזן הכנסה חודשית תקינה (מספר חיובי).";
+    if (
+      step === "existingLoans" &&
+      !isNonNegativeNumber(existingMonthlyLoanRepayments)
+    ) {
+      return "הזן החזרי הלוואות כמספר 0 או יותר.";
     }
-    if (step === 3 && !isPositiveNumber(targetMonthlyRepayment)) {
-      return "הזן החזר חודשי תקין (מספר חיובי).";
+    if (
+      step === "mortgageTermYears" &&
+      (!isPositiveNumber(mortgageTermYears) || Number(mortgageTermYears) > 30)
+    ) {
+      return "מספר שנות ההחזר חייב להיות בין 1 ל-30.";
     }
-    if (step === 5 && maxPrice.trim() && !isPositiveNumber(maxPrice)) {
-      return "מחיר מקסימלי חייב להיות מספר חיובי או ריק.";
-    }
-    if (step === 6 && !isMinScoreValid(minScore)) {
-      return "ציון התאמה חייב להיות בין 0 ל-100.";
+    if (
+      step === "annualInterestRate" &&
+      (!isPositiveNumber(annualInterestRatePercent) ||
+        Number(annualInterestRatePercent) > 20)
+    ) {
+      return "הריבית השנתית חייבת להיות מספר חיובי עד 20%.";
     }
     return null;
   };
 
+  const createProfilePayload = (): FinancialProfile | null => {
+    if (!effectiveBuyerType) {
+      return null;
+    }
+
+    const payload: FinancialProfile = {
+      buyerType: effectiveBuyerType,
+      availableEquity: Number(availableEquity),
+      primaryMonthlyIncome: Number(primaryMonthlyIncome),
+      spouseMonthlyIncome: hasPartner ? Number(spouseMonthlyIncome) : 0,
+      existingMonthlyLoanRepayments: Number(existingMonthlyLoanRepayments),
+      mortgageTermYears: Number(mortgageTermYears),
+      annualInterestRatePercent: Number(annualInterestRatePercent),
+    };
+
+    if (
+      !Number.isFinite(payload.availableEquity) ||
+      !Number.isFinite(payload.primaryMonthlyIncome) ||
+      !Number.isFinite(payload.spouseMonthlyIncome) ||
+      !Number.isFinite(payload.existingMonthlyLoanRepayments) ||
+      !Number.isFinite(payload.mortgageTermYears) ||
+      !Number.isFinite(payload.annualInterestRatePercent)
+    ) {
+      return null;
+    }
+
+    return payload;
+  };
+
   const runMatchingLocal = (profile: FinancialProfile) => {
     const calculatedCapacity = evaluateFinancialCapacity(profile);
-    const parsedMinScore = Number(minScore);
-    const parsedMaxPrice = Number(maxPrice);
-
-    const items = DEMO_DEALS.filter((deal) => {
-      const cityMatch = city.trim()
+    const items = DEMO_DEALS.filter((deal) =>
+      city.trim()
         ? deal.city.toLowerCase().includes(city.trim().toLowerCase())
-        : true;
-      const priceMatch = Number.isFinite(parsedMaxPrice)
-        ? deal.purchasePrice <= parsedMaxPrice
-        : true;
-
-      return cityMatch && priceMatch;
-    })
+        : true,
+    )
       .map((deal) => buildDealMatch(deal, profile, calculatedCapacity))
-      .filter((match) =>
-        Number.isFinite(parsedMinScore)
-          ? match.matchScore >= parsedMinScore
-          : true,
-      )
+      .filter((match) => match.relevant)
       .sort((a, b) => b.matchScore - a.matchScore);
 
     setCapacity(calculatedCapacity);
     setMatches(items);
-    setTotal(items.length);
   };
 
   const runMatching = () => {
-    const profilePayload = {
-      availableEquity: Number(availableEquity),
-      monthlyNetIncome: Number(monthlyNetIncome),
-      targetMonthlyRepayment: Number(targetMonthlyRepayment),
-    };
+    const profilePayload = createProfilePayload();
 
-    if (
-      !Number.isFinite(profilePayload.availableEquity) ||
-      !Number.isFinite(profilePayload.monthlyNetIncome) ||
-      !Number.isFinite(profilePayload.targetMonthlyRepayment) ||
-      profilePayload.availableEquity <= 0 ||
-      profilePayload.monthlyNetIncome <= 0 ||
-      profilePayload.targetMonthlyRepayment <= 0
-    ) {
-      setError("נא להזין פרופיל פיננסי תקין (מספרים חיוביים).");
+    if (!profilePayload) {
+      setError("חסרים נתונים תקינים לחישוב משכנתא.");
       return;
     }
 
     setLoading(true);
     setError(null);
+    setNotice(useMockMode ? "מצב דמו פעיל (ללא שרת חיצוני)." : null);
 
     if (useMockMode) {
       runMatchingLocal(profilePayload);
@@ -411,42 +565,41 @@ function App() {
     })
       .then(async (res) => {
         if (!res.ok) {
-          throw new Error("נכשלנו בחישוב פרופיל פיננסי");
+          throw new Error("נכשלנו בחישוב המשכנתא.");
         }
         return (await res.json()) as EvaluateResponse;
       })
       .then((evaluation) => {
         setCapacity(evaluation.capacity);
 
-        const params = new URLSearchParams();
-        params.set("availableEquity", String(profilePayload.availableEquity));
-        params.set("monthlyNetIncome", String(profilePayload.monthlyNetIncome));
-        params.set(
-          "targetMonthlyRepayment",
-          String(profilePayload.targetMonthlyRepayment),
-        );
+        const params = new URLSearchParams({
+          buyerType: profilePayload.buyerType,
+          availableEquity: String(profilePayload.availableEquity),
+          primaryMonthlyIncome: String(profilePayload.primaryMonthlyIncome),
+          spouseMonthlyIncome: String(profilePayload.spouseMonthlyIncome),
+          existingMonthlyLoanRepayments: String(
+            profilePayload.existingMonthlyLoanRepayments,
+          ),
+          mortgageTermYears: String(profilePayload.mortgageTermYears),
+          annualInterestRatePercent: String(
+            profilePayload.annualInterestRatePercent,
+          ),
+        });
+
         if (city.trim()) {
           params.set("city", city.trim());
-        }
-        if (maxPrice.trim()) {
-          params.set("maxPrice", maxPrice.trim());
-        }
-        if (minScore.trim()) {
-          params.set("minScore", minScore.trim());
         }
 
         return fetch(apiUrl(`/api/deals/matches?${params.toString()}`));
       })
       .then(async (res) => {
         if (!res.ok) {
-          throw new Error("נכשלנו באיתור עסקאות מתאימות");
+          throw new Error("נכשלנו באיתור הדירות הרלוונטיות.");
         }
-
         return (await res.json()) as MatchesResponse;
       })
       .then((matchesData) => {
         setMatches(matchesData.items);
-        setTotal(matchesData.total);
       })
       .catch(() => {
         runMatchingLocal(profilePayload);
@@ -458,7 +611,7 @@ function App() {
   };
 
   const goToNextStep = () => {
-    const validationError = getStepValidationError(currentStep);
+    const validationError = getValidationError(currentStepKey);
     if (validationError) {
       setError(validationError);
       return;
@@ -481,41 +634,48 @@ function App() {
   };
 
   useEffect(() => {
+    if (purchaseGoal === "investment") {
+      setBuyerType("investor");
+    }
+    if (purchaseGoal === "residence" && buyerType === "investor") {
+      setBuyerType(null);
+    }
+  }, [buyerType, purchaseGoal]);
+
+  useEffect(() => {
     setCapacity(null);
     setMatches([]);
-    setTotal(0);
     setHasSubmitted(false);
   }, [
     purchaseGoal,
+    buyerType,
+    hasPartner,
+    primaryMonthlyIncome,
+    spouseMonthlyIncome,
     availableEquity,
-    monthlyNetIncome,
-    targetMonthlyRepayment,
+    existingMonthlyLoanRepayments,
+    mortgageTermYears,
+    annualInterestRatePercent,
     city,
-    maxPrice,
-    minScore,
   ]);
 
-  const renderCurrentQuestion = () => {
-    if (currentStep === 0) {
+  const renderQuestion = () => {
+    if (currentStepKey === "purchaseGoal") {
       return (
         <div className="question-block">
-          <h2>מה מטרת הרכישה שלך?</h2>
-          <p>נתאים את השלבים והלוגיקה בהמשך לפי הבחירה שלך.</p>
+          <h2>מה אתה מחפש?</h2>
+          <p>השלב הראשון קובע את מסלול החישוב שנבנה עליו בהמשך.</p>
           <div className="goal-grid">
             <button
               type="button"
-              className={`goal-button ${
-                purchaseGoal === "residence" ? "goal-button-active" : ""
-              }`}
+              className={`goal-button ${purchaseGoal === "residence" ? "goal-button-active" : ""}`}
               onClick={() => setPurchaseGoal("residence")}
             >
               דירה למגורים
             </button>
             <button
               type="button"
-              className={`goal-button ${
-                purchaseGoal === "investment" ? "goal-button-active" : ""
-              }`}
+              className={`goal-button ${purchaseGoal === "investment" ? "goal-button-active" : ""}`}
               onClick={() => setPurchaseGoal("investment")}
             >
               דירה להשקעה
@@ -525,79 +685,160 @@ function App() {
       );
     }
 
-    if (currentStep === 1) {
+    if (currentStepKey === "buyerType") {
+      return (
+        <div className="question-block">
+          <h2>איזה סוג רוכש אתה?</h2>
+          <p>זה משפיע ישירות על אחוז המימון המקסימלי שהבנק יכול לאשר.</p>
+          <div className="goal-grid">
+            <button
+              type="button"
+              className={`goal-button ${buyerType === "firstHome" ? "goal-button-active" : ""}`}
+              onClick={() => setBuyerType("firstHome")}
+            >
+              דירה ראשונה (עד 75% מימון)
+            </button>
+            <button
+              type="button"
+              className={`goal-button ${buyerType === "upgrader" ? "goal-button-active" : ""}`}
+              onClick={() => setBuyerType("upgrader")}
+            >
+              משפר דיור (עד 70% מימון)
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (currentStepKey === "hasPartner") {
+      return (
+        <div className="question-block">
+          <h2>האם יש הכנסה נוספת של בן/בת זוג?</h2>
+          <p>
+            זה שלב נפרד וחשוב — אם קיימת הכנסה נוספת, נכניס גם אותה לחישוב
+            כושר ההחזר.
+          </p>
+          <div className="goal-grid">
+            <button
+              type="button"
+              className={`goal-button ${hasPartner === true ? "goal-button-active" : ""}`}
+              onClick={() => setHasPartner(true)}
+            >
+              כן, יש שתי הכנסות
+            </button>
+            <button
+              type="button"
+              className={`goal-button ${hasPartner === false ? "goal-button-active" : ""}`}
+              onClick={() => {
+                setHasPartner(false);
+                setSpouseMonthlyIncome("0");
+              }}
+            >
+              לא, הכנסה אחת בלבד
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (currentStepKey === "primaryIncome") {
+      return (
+        <div className="question-block">
+          <h2>מה ההכנסה החודשית נטו הראשית?</h2>
+          <p>הזן הכנסה נטו של המבקש הראשי.</p>
+          <input
+            type="number"
+            min={0}
+            value={primaryMonthlyIncome}
+            onChange={(event) => setPrimaryMonthlyIncome(event.target.value)}
+            placeholder="למשל 18000"
+          />
+        </div>
+      );
+    }
+
+    if (currentStepKey === "spouseIncome") {
+      return (
+        <div className="question-block">
+          <h2>מה ההכנסה החודשית נטו של בן/בת הזוג?</h2>
+          <p>אם יש שתי הכנסות, נחשב אותן יחד.</p>
+          <input
+            type="number"
+            min={0}
+            value={spouseMonthlyIncome}
+            onChange={(event) => setSpouseMonthlyIncome(event.target.value)}
+            placeholder="למשל 12000"
+          />
+        </div>
+      );
+    }
+
+    if (currentStepKey === "availableEquity") {
       return (
         <div className="question-block">
           <h2>מה ההון העצמי הפנוי שלך?</h2>
-          <p>לדוגמה: 600000</p>
+          <p>זהו הסכום שתוכל להביא מהבית לרכישה.</p>
           <input
             type="number"
             min={0}
             value={availableEquity}
             onChange={(event) => setAvailableEquity(event.target.value)}
-            placeholder="הון עצמי בש״ח"
+            placeholder="למשל 600000"
           />
         </div>
       );
     }
 
-    if (currentStep === 2) {
+    if (currentStepKey === "existingLoans") {
       return (
         <div className="question-block">
-          <h2>מה ההכנסה נטו החודשית שלך?</h2>
-          <p>לדוגמה: 18000</p>
+          <h2>מה סך ההחזרים החודשיים של הלוואות קיימות?</h2>
+          <p>רק הלוואות שנשארו להן יותר מ-18 חודשים.</p>
           <input
             type="number"
             min={0}
-            value={monthlyNetIncome}
-            onChange={(event) => setMonthlyNetIncome(event.target.value)}
-            placeholder="הכנסה חודשית נטו בש״ח"
+            value={existingMonthlyLoanRepayments}
+            onChange={(event) =>
+              setExistingMonthlyLoanRepayments(event.target.value)
+            }
+            placeholder="למשל 1500"
           />
         </div>
       );
     }
 
-    if (currentStep === 3) {
+    if (currentStepKey === "mortgageTermYears") {
       return (
         <div className="question-block">
-          <h2>מה ההחזר החודשי הנוח מבחינתך?</h2>
-          <p>לדוגמה: 5500</p>
+          <h2>לכמה שנים תרצה לפרוס את המשכנתא?</h2>
+          <p>מקסימום 30 שנה.</p>
+          <input
+            type="number"
+            min={1}
+            max={30}
+            value={mortgageTermYears}
+            onChange={(event) => setMortgageTermYears(event.target.value)}
+            placeholder="למשל 30"
+          />
+        </div>
+      );
+    }
+
+    if (currentStepKey === "annualInterestRate") {
+      return (
+        <div className="question-block">
+          <h2>מהי הריבית השנתית להנחת החישוב?</h2>
+          <p>לדוגמה 5 עבור ריבית שנתית של 5%.</p>
           <input
             type="number"
             min={0}
-            value={targetMonthlyRepayment}
-            onChange={(event) => setTargetMonthlyRepayment(event.target.value)}
-            placeholder="החזר חודשי רצוי בש״ח"
-          />
-        </div>
-      );
-    }
-
-    if (currentStep === 4) {
-      return (
-        <div className="question-block">
-          <h2>באיזו עיר היית רוצה להתמקד? (אופציונלי)</h2>
-          <p>אפשר להשאיר ריק כדי לקבל תוצאות מכל הארץ.</p>
-          <input
-            value={city}
-            onChange={(event) => setCity(event.target.value)}
-            placeholder="למשל תל אביב"
-          />
-        </div>
-      );
-    }
-
-    if (currentStep === 5) {
-      return (
-        <div className="question-block">
-          <h2>מה המחיר המקסימלי לרכישה? (אופציונלי)</h2>
-          <p>אפשר להשאיר ריק אם אין מגבלה קשיחה.</p>
-          <input
-            type="number"
-            min={0}
-            value={maxPrice}
-            onChange={(event) => setMaxPrice(event.target.value)}
-            placeholder="למשל 3000000"
+            max={20}
+            step="0.1"
+            value={annualInterestRatePercent}
+            onChange={(event) =>
+              setAnnualInterestRatePercent(event.target.value)
+            }
+            placeholder="למשל 5"
           />
         </div>
       );
@@ -605,15 +846,12 @@ function App() {
 
     return (
       <div className="question-block">
-        <h2>מה ציון ההתאמה המינימלי שתרצה לראות?</h2>
-        <p>ערך בין 0 ל-100. ערך מומלץ להתחלה: 40.</p>
+        <h2>יש עיר שחשובה לך? (אופציונלי)</h2>
+        <p>אפשר להשאיר ריק ולקבל דירות רלוונטיות מכל הארץ.</p>
         <input
-          type="number"
-          min={0}
-          max={100}
-          value={minScore}
-          onChange={(event) => setMinScore(event.target.value)}
-          placeholder="למשל 40"
+          value={city}
+          onChange={(event) => setCity(event.target.value)}
+          placeholder="למשל תל אביב"
         />
       </div>
     );
@@ -623,10 +861,10 @@ function App() {
     <main className="app-shell">
       <section className="hero-card">
         <p className="hero-kicker">NADLAN</p>
-        <h1>התאמת נדל״ן חכמה לפי הפרופיל האישי שלך</h1>
+        <h1>בדיקת משכנתא חכמה + התאמת דירות רלוונטיות</h1>
         <p>
-          תענה על כמה שאלות קצרות, שאלה אחת בכל פעם, ובסוף נציג לך עסקאות
-          שמתאימות ליכולת שלך.
+          נחשב כמה משכנתא באמת אפשר לקבל לפי הנתונים שלך, ואז נציג רק את הדירות
+          שמתאימות לתקרת הרכישה בפועל.
         </p>
       </section>
 
@@ -643,7 +881,7 @@ function App() {
           </div>
         </div>
 
-        {renderCurrentQuestion()}
+        {renderQuestion()}
 
         {notice && <p className="notice">{notice}</p>}
         {error && <p className="error">{error}</p>}
@@ -658,42 +896,81 @@ function App() {
             חזרה
           </button>
           <button type="button" onClick={goToNextStep} disabled={loading}>
-            {currentStep === totalSteps - 1 ? "הצג אפשרויות" : "המשך"}
+            {currentStep === totalSteps - 1 ? "חשב והצג דירות" : "המשך"}
           </button>
         </div>
       </section>
 
-      <section className="summary-strip">
+      <section className="summary-strip summary-strip-wide">
         <article className="summary-chip">
           מטרה: {getGoalLabel(purchaseGoal)}
         </article>
         <article className="summary-chip">
-          הון עצמי: {availableEquity || "-"}
+          סטטוס רוכש: {getBuyerTypeLabel(effectiveBuyerType)}
         </article>
         <article className="summary-chip">
-          הכנסה: {monthlyNetIncome || "-"}
+          בן/בת זוג: {getPartnerLabel(hasPartner)}
+        </article>
+        <article className="summary-chip">
+          הכנסה ראשית: {primaryMonthlyIncome || "טרם הוזן"}
+        </article>
+        <article className="summary-chip">
+          הון עצמי: {availableEquity || "טרם הוזן"}
+        </article>
+        <article className="summary-chip">
+          עיר מועדפת: {city || "כל הארץ"}
         </article>
       </section>
 
       {hasSubmitted && capacity && (
         <section className="card">
-          <h2>תמונת יכולת פיננסית</h2>
-          <div className="summary-grid">
+          <h2>תוצאת חישוב משכנתא</h2>
+          <div className="summary-grid summary-grid-large">
             <article className="summary-item">
-              <h3>החזר לפי הכנסה</h3>
-              <p>{formatCurrency(capacity.maxRepaymentByIncome)}</p>
+              <h3>הכנסה חודשית כוללת</h3>
+              <p>{formatCurrency(capacity.totalMonthlyIncome)}</p>
             </article>
             <article className="summary-item">
-              <h3>החזר אפקטיבי לחישוב</h3>
-              <p>{formatCurrency(capacity.effectiveMonthlyRepayment)}</p>
+              <h3>הכנסה פנויה אחרי הלוואות</h3>
+              <p>{formatCurrency(capacity.disposableMonthlyIncome)}</p>
             </article>
             <article className="summary-item">
-              <h3>הלוואה מוערכת מקסימלית</h3>
-              <p>{formatCurrency(capacity.estimatedMaxLoanAmount)}</p>
+              <h3>החזר חודשי מקסימלי</h3>
+              <p>{formatCurrency(capacity.maxMonthlyRepayment)}</p>
             </article>
             <article className="summary-item">
-              <h3>תקציב רכישה מומלץ</h3>
-              <p>{formatCurrency(capacity.recommendedMaxPurchasePrice)}</p>
+              <h3>אחוז מימון מקסימלי</h3>
+              <p>{formatPercent(capacity.maxFinancingRatio)}</p>
+            </article>
+            <article className="summary-item">
+              <h3>תקרת משכנתא לפי הון עצמי</h3>
+              <p>{formatCurrency(capacity.maxLoanByEquity)}</p>
+            </article>
+            <article className="summary-item">
+              <h3>תקרת משכנתא לפי הכנסה</h3>
+              <p>{formatCurrency(capacity.maxLoanByIncome)}</p>
+            </article>
+            <article className="summary-item highlight-item">
+              <h3>גובה משכנתא מקסימלי</h3>
+              <p>{formatCurrency(capacity.maxApprovedMortgage)}</p>
+            </article>
+            <article className="summary-item highlight-item">
+              <h3>תקציב רכישה כולל</h3>
+              <p>{formatCurrency(capacity.maxPurchaseBudget)}</p>
+            </article>
+            <article className="summary-item">
+              <h3>החזר חודשי עבור המשכנתא המקסימלית</h3>
+              <p>
+                {formatCurrency(
+                  capacity.estimatedMonthlyRepaymentForMaxMortgage,
+                )}
+              </p>
+            </article>
+            <article className="summary-item">
+              <h3>הגורם המגביל</h3>
+              <p>
+                {capacity.bindingConstraint === "equity" ? "הון עצמי" : "הכנסה"}
+              </p>
             </article>
           </div>
         </section>
@@ -701,13 +978,10 @@ function App() {
 
       {hasSubmitted && (
         <section className="card">
-          <h2>
-            האופציות שלך ({total}){" "}
-            {purchaseGoal ? `• ${getGoalLabel(purchaseGoal)}` : ""}
-          </h2>
-          {loading && <p>מחשב התאמות...</p>}
+          <h2>הדירות הרלוונטיות עבורך ({matches.length})</h2>
+          {loading && <p>מחשב תוצאות...</p>}
           {!loading && !error && matches.length === 0 && (
-            <p>לא נמצאו עסקאות מתאימות לפילטרים שהוגדרו.</p>
+            <p>לא נמצאו כרגע דירות שמתאימות לתקרת הרכישה שחושבה.</p>
           )}
           {!loading && !error && matches.length > 0 && (
             <div className="listings-grid">
@@ -721,23 +995,26 @@ function App() {
                     {match.deal.city} • {match.deal.neighborhood}
                   </p>
                   <p>מחיר רכישה: {formatCurrency(match.deal.purchasePrice)}</p>
-                  <p>שכירות צפויה: {formatCurrency(match.deal.expectedRent)}</p>
                   <p>
-                    החזר משכנתא משוער:{" "}
-                    {formatCurrency(match.estimatedMonthlyMortgage)}
+                    גובה משכנתא דרוש: {formatCurrency(match.requiredLoanAmount)}
                   </p>
                   <p>
-                    תזרים נטו: {formatCurrency(match.monthlyCashflowNet)} •
-                    תשואה ברוטו: {formatPercent(match.grossYieldPercent)}
+                    החזר חודשי משוער:{" "}
+                    {formatCurrency(match.requiredMonthlyMortgage)}
                   </p>
                   <p>
-                    {match.deal.rooms} חדרים • {match.deal.sqm} מ"ר • קומה{" "}
+                    שכירות צפויה: {formatCurrency(match.deal.expectedRent)} •
+                    תזרים נטו: {formatCurrency(match.monthlyCashflowNet)}
+                  </p>
+                  <p>תשואה ברוטו: {match.grossYieldPercent.toFixed(2)}%</p>
+                  <p>
+                    {match.deal.rooms} חדרים • {match.deal.sqm} מ״ר • קומה{" "}
                     {match.deal.floor}
                   </p>
                   <p>{match.deal.description}</p>
                   <p>
-                    התאמת החזר: {match.affordableByRepayment ? "כן" : "לא"} •
-                    התאמת תקציב: {match.affordableByBudget ? "כן" : "לא"}
+                    הון עצמי מספיק: {match.affordableByEquity ? "כן" : "לא"} •
+                    החזר מתאים: {match.affordableByRepayment ? "כן" : "לא"}
                   </p>
                 </article>
               ))}
