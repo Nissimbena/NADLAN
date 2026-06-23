@@ -55,6 +55,17 @@ type MatchesResponse = {
 type PurchaseGoal = "residence" | "investment";
 
 function App() {
+  const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)
+    ?.trim()
+    .replace(/\/$/, "");
+
+  const apiUrl = (path: string) => {
+    if (apiBaseUrl) {
+      return `${apiBaseUrl}${path}`;
+    }
+    return path;
+  };
+
   const [purchaseGoal, setPurchaseGoal] = useState<PurchaseGoal | null>(null);
   const [availableEquity, setAvailableEquity] = useState("600000");
   const [monthlyNetIncome, setMonthlyNetIncome] = useState("18000");
@@ -146,7 +157,7 @@ function App() {
     setLoading(true);
     setError(null);
 
-    fetch("/api/profiles/evaluate", {
+    fetch(apiUrl("/api/profiles/evaluate"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -179,7 +190,7 @@ function App() {
           params.set("minScore", minScore.trim());
         }
 
-        return fetch(`/api/deals/matches?${params.toString()}`);
+        return fetch(apiUrl(`/api/deals/matches?${params.toString()}`));
       })
       .then(async (res) => {
         if (!res.ok) {

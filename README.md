@@ -67,3 +67,31 @@ Review `docs/product-sketch-he.md`, then continue to next phase:
 1. Replace mock deals with external source integration
 2. Add persistent DB for profiles/deals/matches
 3. Improve mortgage assumptions and risk model
+
+## Get a live shareable app link
+
+To open the app from a public URL (not just GitHub code), deploy backend + frontend:
+
+### Option A (recommended): Render (backend) + Vercel (frontend)
+
+1. Deploy backend to Render:
+   - New `Web Service` from this GitHub repo.
+   - Root directory: `backend`
+   - Build command: `npm install && npm run build`
+   - Start command: `npm run start`
+   - After deploy, copy backend URL (example: `https://nadlan-backend.onrender.com`).
+
+2. Deploy frontend to Vercel:
+   - New project from this GitHub repo.
+   - Root directory: `frontend`
+   - Build command: `npm run build`
+   - Output directory: `dist`
+   - Add environment variable:
+     - `VITE_API_BASE_URL=<your-render-backend-url>`
+   - Redeploy.
+
+3. Your Vercel URL is the shareable app link.
+
+### Local env example (frontend)
+
+See `frontend/.env.example` for `VITE_API_BASE_URL` usage.
